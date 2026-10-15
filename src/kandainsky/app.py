@@ -122,40 +122,28 @@ class KandAInskyApp:
             bg="#25252b",
         ).pack(side=tk.LEFT, padx=(10, 0))
 
-        right = tk.Frame(self.header, bg="#25252b")
-        right.pack(side=tk.RIGHT, padx=12, pady=8)
+        commands = tk.Frame(self.header, bg="#25252b")
+        commands.pack(side=tk.RIGHT, padx=12, pady=8)
 
         menu_font = pick_font(self.root, FONT_CANDIDATES, 11)
         btn_style = self._header_button_style(menu_font)
 
-        self.file_btn = tk.Menubutton(
-            right,
-            text="File",
-            direction="below",
+        self.open_btn = tk.Button(
+            commands,
+            text="Open Image",
+            command=self.open_image,
             **btn_style,
         )
-        self.file_btn.pack(side=tk.RIGHT)
-
-        file_menu = tk.Menu(
-            self.file_btn,
-            tearoff=0,
-            bg="#3a3a42",
-            fg="#f0f0f2",
-            activebackground="#5a5a64",
-            activeforeground="#f0f0f2",
-        )
-        file_menu.add_command(label="Open image…", command=self.open_image)
-        file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self.root.quit)
-        self.file_btn["menu"] = file_menu
+        self.open_btn.pack(side=tk.LEFT)
 
         self.generate_btn = tk.Button(
-            right,
+            commands,
             text="Generate Description",
             command=self.generate_description,
+            state=tk.DISABLED,
             **btn_style,
         )
-        self.generate_btn.pack(side=tk.RIGHT, padx=(0, 8))
+        self.generate_btn.pack(side=tk.LEFT, padx=(8, 0))
 
     def _draw_logo(self) -> None:
         c = self.logo_canvas
@@ -181,7 +169,7 @@ class KandAInskyApp:
         hint_font = pick_font(self.root, FONT_CANDIDATES, 12)
         self.placeholder = tk.Label(
             self.image_pane,
-            text="File → Open image…",
+            text="Open Image to get started.",
             font=(hint_font[0], hint_font[1]),
             fg="#6b6b76",
             bg="#121216",
@@ -271,16 +259,13 @@ class KandAInskyApp:
         self.placeholder.place_forget()
         if not self._generating:
             self._set_description_panel_text(DESCRIPTION_HINT)
+            self.generate_btn.configure(state=tk.NORMAL)
         self._refresh_image_display()
 
     def generate_description(self) -> None:
         if self._generating:
             return
         if self._source_image is None:
-            messagebox.showerror(
-                "Generate Description",
-                "Open an image first (File → Open image…).",
-            )
             return
 
         api_key = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
@@ -328,14 +313,20 @@ class KandAInskyApp:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _set_generate_enabled(self) -> None:
+        if self._generating or self._source_image is None:
+            self.generate_btn.configure(state=tk.DISABLED)
+        else:
+            self.generate_btn.configure(state=tk.NORMAL)
+
     def _on_description_ready(self, description: str) -> None:
         self._generating = False
-        self.generate_btn.configure(state=tk.NORMAL)
+        self._set_generate_enabled()
         self._set_description_panel_text(description)
 
     def _on_description_failed(self, message: str) -> None:
         self._generating = False
-        self.generate_btn.configure(state=tk.NORMAL)
+        self._set_generate_enabled()
         messagebox.showerror("Generate Description", message)
 
     def _image_pane_size(self) -> tuple[int, int]:
