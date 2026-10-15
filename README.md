@@ -1,6 +1,6 @@
 # kandAInsky
 
-Cross-platform desktop app for creative and interactive AI work over images. Open an image in the workspace (aspect ratio preserved) and use **Generate Description** in the header to get a plain-language description in the panel on the right, powered by [OpenRouter](https://openrouter.ai/) and the `qwen/qwen3-vl-8b-instruct` vision model.
+Cross-platform desktop app for creative and interactive AI work over images. Open an image in the workspace (aspect ratio preserved), use **Generate Description** in the header to get a plain-language description in the top half of the right panel (powered by [OpenRouter](https://openrouter.ai/) and `qwen/qwen3-vl-8b-instruct`), then enter a question in the bottom half and click **Detect Object** to locate one object with `typesafe/jev-1.14` and draw its bounding box and confidence on the image.
 
 **Stack:** Python, tkinter, Pillow.
 
@@ -32,7 +32,7 @@ Or:
 python -m kandainsky
 ```
 
-Use **File → Open image…** to load PNG, JPEG, WebP, BMP, or GIF files, then **Generate Description** to fill the right-hand description panel.
+Use **Open Image** to load PNG, JPEG, WebP, BMP, or GIF files, **Generate Description** to fill the description panel, then type a detection question and click **Detect Object** (enabled only after a description exists).
 
 ## Project notes
 

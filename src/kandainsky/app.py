@@ -10,9 +10,15 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 from dotenv import load_dotenv
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
-from kandainsky.image_ai import image_to_jpeg_data_url, request_image_description
+from kandainsky.image_ai import (
+    ObjectDetectionResult,
+    image_to_jev_jpeg_data_url,
+    image_to_jpeg_data_url,
+    request_image_description,
+    request_object_detection,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -37,6 +43,11 @@ RESIZE_DEBOUNCE_MS = 50
 
 DESCRIPTION_HINT = "Open an image, then click Generate Description."
 GENERATING_TEXT = "Generating…"
+DETECTING_TEXT = "Detecting…"
+NO_MATCH_TEXT = "No matching object found."
+BOX_COLOR = "#e63946"
+BOX_BACKING = "#1a1a1e"
+CONFIDENCE_FONT_SIZE = 14
 
 
 def project_env_path() -> Path:
@@ -65,6 +76,55 @@ def pick_font(root: tk.Misc, candidates: tuple[str, ...], size: int) -> tuple[st
     return (tkfont.nametofont("TkDefaultFont").actual("family"), size)
 
 
+def _confidence_font() -> ImageFont.ImageFont:
+    try:
+        return ImageFont.load_default(size=CONFIDENCE_FONT_SIZE)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _draw_detection_overlay(
+    image: Image.Image,
+    left: float,
+    top: float,
+    right: float,
+    bottom: float,
+    confidence: float | None,
+) -> Image.Image:
+    overlay = image.copy()
+    draw = ImageDraw.Draw(overlay)
+    w, h = overlay.size
+    x1 = round(left * w)
+    y1 = round(top * h)
+    x2 = round(right * w)
+    y2 = round(bottom * h)
+    line_w = max(2, round(min(w, h) * 0.004))
+    draw.rectangle([x1, y1, x2, y2], outline=BOX_COLOR, width=line_w)
+
+    if confidence is None:
+        return overlay
+
+    label = f"{round(confidence * 100)}%"
+    font = _confidence_font()
+    text_bbox = draw.textbbox((0, 0), label, font=font)
+    text_w = text_bbox[2] - text_bbox[0]
+    text_h = text_bbox[3] - text_bbox[1]
+    padding = 2
+    label_x = x1
+    label_y = y1 - text_h - 2 * padding
+    if label_y < 0:
+        label_y = y1 + padding
+    backing = [
+        label_x - padding,
+        label_y - padding,
+        label_x + text_w + padding,
+        label_y + text_h + padding,
+    ]
+    draw.rectangle(backing, fill=BOX_BACKING)
+    draw.text((label_x, label_y), label, fill=BOX_COLOR, font=font)
+    return overlay
+
+
 class KandAInskyApp:
     def __init__(self) -> None:
         load_project_env()
@@ -79,6 +139,11 @@ class KandAInskyApp:
         self._photo: ImageTk.PhotoImage | None = None
         self._resize_after_id: str | None = None
         self._generating = False
+        self._detecting = False
+        self._stored_description: str | None = None
+        self._image_load_id = 0
+        self._detection_box: tuple[float, float, float, float] | None = None
+        self._detection_confidence: float | None = None
 
         self._build_header()
         self._build_workspace()
@@ -145,6 +210,15 @@ class KandAInskyApp:
         )
         self.generate_btn.pack(side=tk.LEFT, padx=(8, 0))
 
+        self.detect_btn = tk.Button(
+            commands,
+            text="Detect Object",
+            command=self.detect_object,
+            state=tk.DISABLED,
+            **btn_style,
+        )
+        self.detect_btn.pack(side=tk.LEFT, padx=(8, 0))
+
     def _draw_logo(self) -> None:
         c = self.logo_canvas
         c.create_oval(2, 8, 22, 28, fill="#e63946", outline="")
@@ -183,10 +257,17 @@ class KandAInskyApp:
         )
         self.description_panel.pack(side=tk.RIGHT, fill=tk.Y)
         self.description_panel.pack_propagate(False)
+        self.description_panel.grid_rowconfigure(0, weight=1, uniform="panel")
+        self.description_panel.grid_rowconfigure(1, weight=1, uniform="panel")
+        self.description_panel.grid_columnconfigure(0, weight=1)
 
         panel_title_font = pick_font(self.root, FONT_CANDIDATES, 11)
+        body_font = pick_font(self.root, FONT_CANDIDATES, 11)
+
+        desc_section = tk.Frame(self.description_panel, bg="#1a1a1e")
+        desc_section.grid(row=0, column=0, sticky="nsew")
         tk.Label(
-            self.description_panel,
+            desc_section,
             text="Description",
             font=(panel_title_font[0], panel_title_font[1], "bold"),
             fg="#c8c8d0",
@@ -194,12 +275,10 @@ class KandAInskyApp:
             anchor=tk.W,
         ).pack(fill=tk.X, padx=12, pady=(12, 6))
 
-        text_frame = tk.Frame(self.description_panel, bg="#1a1a1e")
-        text_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 12))
-
-        body_font = pick_font(self.root, FONT_CANDIDATES, 11)
+        desc_text_frame = tk.Frame(desc_section, bg="#1a1a1e")
+        desc_text_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
         self.description_text = tk.Text(
-            text_frame,
+            desc_text_frame,
             wrap=tk.WORD,
             font=(body_font[0], body_font[1]),
             bg="#25252b",
@@ -210,15 +289,63 @@ class KandAInskyApp:
             pady=10,
             state=tk.DISABLED,
         )
-        scrollbar = tk.Scrollbar(
-            text_frame,
+        desc_scrollbar = tk.Scrollbar(
+            desc_text_frame,
             command=self.description_text.yview,
             bg="#3a3a42",
             troughcolor="#1a1a1e",
         )
-        self.description_text.configure(yscrollcommand=scrollbar.set)
+        self.description_text.configure(yscrollcommand=desc_scrollbar.set)
         self.description_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        desc_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        question_section = tk.Frame(self.description_panel, bg="#1a1a1e")
+        question_section.grid(row=1, column=0, sticky="nsew")
+        tk.Label(
+            question_section,
+            text="Question",
+            font=(panel_title_font[0], panel_title_font[1], "bold"),
+            fg="#c8c8d0",
+            bg="#1a1a1e",
+            anchor=tk.W,
+        ).pack(fill=tk.X, padx=12, pady=(8, 6))
+
+        question_text_frame = tk.Frame(question_section, bg="#1a1a1e")
+        question_text_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 4))
+        self.question_text = tk.Text(
+            question_text_frame,
+            wrap=tk.WORD,
+            font=(body_font[0], body_font[1]),
+            bg="#25252b",
+            fg="#e8e8ec",
+            insertbackground="#e8e8ec",
+            relief=tk.FLAT,
+            padx=10,
+            pady=10,
+            height=4,
+        )
+        question_scrollbar = tk.Scrollbar(
+            question_text_frame,
+            command=self.question_text.yview,
+            bg="#3a3a42",
+            troughcolor="#1a1a1e",
+        )
+        self.question_text.configure(yscrollcommand=question_scrollbar.set)
+        self.question_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        question_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        status_font = pick_font(self.root, FONT_CANDIDATES, 10)
+        self.detection_status = tk.Label(
+            question_section,
+            text="",
+            font=(status_font[0], status_font[1]),
+            fg="#8b8b96",
+            bg="#1a1a1e",
+            anchor=tk.W,
+            wraplength=DESCRIPTION_PANEL_WIDTH - 24,
+            justify=tk.LEFT,
+        )
+        self.detection_status.pack(fill=tk.X, padx=12, pady=(0, 8))
 
         self._set_description_panel_text(DESCRIPTION_HINT)
 
@@ -227,6 +354,14 @@ class KandAInskyApp:
         self.description_text.delete("1.0", tk.END)
         self.description_text.insert(tk.END, text)
         self.description_text.configure(state=tk.DISABLED)
+
+    def _clear_detection(self) -> None:
+        self._detection_box = None
+        self._detection_confidence = None
+        self.detection_status.configure(text="")
+
+    def _set_detection_status(self, text: str) -> None:
+        self.detection_status.configure(text=text)
 
     def _on_root_configure(self, event: tk.Event) -> None:
         if event.widget is not self.root:
@@ -256,10 +391,16 @@ class KandAInskyApp:
             messagebox.showerror("Open image", f"Could not open image:\n{exc}")
             return
 
+        self._image_load_id += 1
+        self._stored_description = None
+        self._clear_detection()
+        self.question_text.delete("1.0", tk.END)
+
         self.placeholder.place_forget()
         if not self._generating:
             self._set_description_panel_text(DESCRIPTION_HINT)
-            self.generate_btn.configure(state=tk.NORMAL)
+        self._set_generate_enabled()
+        self._set_detect_enabled()
         self._refresh_image_display()
 
     def generate_description(self) -> None:
@@ -294,7 +435,10 @@ class KandAInskyApp:
             return
 
         self._generating = True
-        self.generate_btn.configure(state=tk.DISABLED)
+        self._stored_description = None
+        self._clear_detection()
+        self._set_generate_enabled()
+        self._set_detect_enabled()
         self._set_description_panel_text(GENERATING_TEXT)
 
         def worker() -> None:
@@ -313,21 +457,131 @@ class KandAInskyApp:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def detect_object(self) -> None:
+        if self._detecting or self._generating:
+            return
+        if self._source_image is None or not self._stored_description:
+            return
+
+        question = self.question_text.get("1.0", tk.END).strip()
+        if not question:
+            messagebox.showerror(
+                "Detect Object",
+                "Enter a question about the object you want to find.",
+            )
+            return
+
+        api_key = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
+        if not api_key:
+            messagebox.showerror(
+                "Detect Object",
+                "Set OPENROUTER_API_KEY in the project .env file.",
+            )
+            return
+
+        try:
+            data_url = image_to_jev_jpeg_data_url(self._source_image)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(
+                "Detect Object",
+                f"Could not prepare the image:\n{exc}",
+            )
+            return
+
+        load_id = self._image_load_id
+        description = self._stored_description
+
+        self._detecting = True
+        self._clear_detection()
+        self._set_detection_status(DETECTING_TEXT)
+        self._set_detect_enabled()
+
+        def worker() -> None:
+            try:
+                result = request_object_detection(
+                    api_key, description, question, data_url
+                )
+            except Exception as exc:  # noqa: BLE001 — show any API/network error in UI
+                self.root.after(
+                    0,
+                    lambda: self._on_detection_failed(str(exc), load_id),
+                )
+                return
+            self.root.after(
+                0,
+                lambda: self._on_detection_ready(result, load_id),
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _set_generate_enabled(self) -> None:
         if self._generating or self._source_image is None:
             self.generate_btn.configure(state=tk.DISABLED)
         else:
             self.generate_btn.configure(state=tk.NORMAL)
 
+    def _set_detect_enabled(self) -> None:
+        if (
+            self._detecting
+            or self._generating
+            or self._source_image is None
+            or not self._stored_description
+        ):
+            self.detect_btn.configure(state=tk.DISABLED)
+        else:
+            self.detect_btn.configure(state=tk.NORMAL)
+
     def _on_description_ready(self, description: str) -> None:
         self._generating = False
+        self._stored_description = description
         self._set_generate_enabled()
+        self._set_detect_enabled()
         self._set_description_panel_text(description)
 
     def _on_description_failed(self, message: str) -> None:
         self._generating = False
+        self._stored_description = None
         self._set_generate_enabled()
+        self._set_detect_enabled()
         messagebox.showerror("Generate Description", message)
+
+    def _on_detection_ready(self, result: object, load_id: int) -> None:
+        if load_id != self._image_load_id:
+            return
+        self._detecting = False
+        self._set_detect_enabled()
+
+        if not isinstance(result, ObjectDetectionResult):
+            return
+
+        if not result.found:
+            self._clear_detection()
+            self._set_detection_status(NO_MATCH_TEXT)
+            self._refresh_image_display()
+            return
+
+        if (
+            result.left is None
+            or result.top is None
+            or result.right is None
+            or result.bottom is None
+        ):
+            self._set_detection_status(NO_MATCH_TEXT)
+            self._refresh_image_display()
+            return
+
+        self._detection_box = (result.left, result.top, result.right, result.bottom)
+        self._detection_confidence = result.confidence
+        self._set_detection_status("")
+        self._refresh_image_display()
+
+    def _on_detection_failed(self, message: str, load_id: int) -> None:
+        if load_id != self._image_load_id:
+            return
+        self._detecting = False
+        self._set_detect_enabled()
+        self._set_detection_status("")
+        messagebox.showerror("Detect Object", message)
 
     def _image_pane_size(self) -> tuple[int, int]:
         self.image_pane.update_idletasks()
@@ -350,6 +604,16 @@ class KandAInskyApp:
             return
 
         resized = self._source_image.resize((draw_w, draw_h), Image.Resampling.LANCZOS)
+        if self._detection_box is not None:
+            left, top, right, bottom = self._detection_box
+            resized = _draw_detection_overlay(
+                resized,
+                left,
+                top,
+                right,
+                bottom,
+                self._detection_confidence,
+            )
         self._photo = ImageTk.PhotoImage(resized)
         self.image_label.configure(image=self._photo)
 
