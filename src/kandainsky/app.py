@@ -417,6 +417,14 @@ class KandAInskyApp:
             )
             return
 
+        model = (os.environ.get("DESCRIPTION_MODEL") or "").strip()
+        if not model:
+            messagebox.showerror(
+                "Generate Description",
+                "Set DESCRIPTION_MODEL in the project .env file.",
+            )
+            return
+
         prompt = (os.environ.get("DESCRIPTION_PROMPT") or "").strip()
         if not prompt:
             messagebox.showerror(
@@ -443,7 +451,9 @@ class KandAInskyApp:
 
         def worker() -> None:
             try:
-                description = request_image_description(api_key, prompt, data_url)
+                description = request_image_description(
+                    api_key, model, prompt, data_url
+                )
             except Exception as exc:  # noqa: BLE001 — show any API/network error in UI
                 self.root.after(
                     0,
@@ -479,6 +489,14 @@ class KandAInskyApp:
             )
             return
 
+        model = (os.environ.get("DECISION_MODEL") or "").strip()
+        if not model:
+            messagebox.showerror(
+                "Detect Object",
+                "Set DECISION_MODEL in the project .env file.",
+            )
+            return
+
         try:
             data_url = image_to_jev_jpeg_data_url(self._source_image)
         except (OSError, ValueError) as exc:
@@ -499,7 +517,7 @@ class KandAInskyApp:
         def worker() -> None:
             try:
                 result = request_object_detection(
-                    api_key, description, question, data_url
+                    api_key, model, description, question, data_url
                 )
             except Exception as exc:  # noqa: BLE001 — show any API/network error in UI
                 self.root.after(

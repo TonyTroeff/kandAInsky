@@ -16,7 +16,7 @@ python -m venv .venv
 uv sync
 ```
 
-Copy `.env.example` to `.env`, set `OPENROUTER_API_KEY`, and adjust `DESCRIPTION_PROMPT` if you want a different instruction for image descriptions.
+Copy `.env.example` to `.env`, set `OPENROUTER_API_KEY`, and adjust `DESCRIPTION_MODEL`, `DECISION_MODEL`, or `DESCRIPTION_PROMPT` if needed.
 
 ## Run
 

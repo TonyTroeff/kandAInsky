@@ -12,9 +12,6 @@ from openrouter.components.decisionsboxanswer import DecisionsBoxAnswer
 from openrouter.components.decisionsnoulanswer import DecisionsNoulAnswer
 from PIL import Image
 
-DESCRIPTION_MODEL = "qwen/qwen3-vl-8b-instruct"
-DETECTION_MODEL = "typesafe/jev-1.14"
-
 JEV_MIN_SIDE = 256
 JEV_MAX_SIDE = 1568
 JEV_MIN_PIXELS = 78_400
@@ -106,10 +103,12 @@ def _extract_assistant_text(content: object) -> str:
     return str(content).strip()
 
 
-def request_image_description(api_key: str, prompt: str, data_url: str) -> str:
+def request_image_description(
+    api_key: str, model: str, prompt: str, data_url: str
+) -> str:
     with OpenRouter(api_key=api_key) as client:
         result = client.chat.send(
-            model=DESCRIPTION_MODEL,
+            model=model,
             messages=[
                 {
                     "role": "user",
@@ -130,13 +129,14 @@ def request_image_description(api_key: str, prompt: str, data_url: str) -> str:
 
 def request_object_detection(
     api_key: str,
+    model: str,
     description: str,
     question: str,
     data_url: str,
 ) -> ObjectDetectionResult:
     with OpenRouter(api_key=api_key) as client:
         result = client.alpha.decisions.create(
-            model=DETECTION_MODEL,
+            model=model,
             state=[
                 "Description of the photo:",
                 description,
