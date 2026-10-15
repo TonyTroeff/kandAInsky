@@ -17,6 +17,7 @@ from kandainsky.image_ai import (
     image_to_jev_jpeg_data_url,
     image_to_jpeg_data_url,
     request_image_description,
+    request_image_edit,
     request_object_detection,
 )
 
@@ -44,6 +45,8 @@ RESIZE_DEBOUNCE_MS = 50
 DESCRIPTION_HINT = "Open an image, then click Generate Description."
 GENERATING_TEXT = "Generating…"
 DETECTING_TEXT = "Detecting…"
+EDITING_TEXT = "Editing…"
+DEFAULT_EDIT_MODEL = "meta/muse-image"
 NO_MATCH_TEXT = "No matching object found."
 BOX_COLOR = "#e63946"
 BOX_BACKING = "#1a1a1e"
@@ -140,6 +143,7 @@ class KandAInskyApp:
         self._resize_after_id: str | None = None
         self._generating = False
         self._detecting = False
+        self._editing = False
         self._stored_description: str | None = None
         self._image_load_id = 0
         self._detection_box: tuple[float, float, float, float] | None = None
@@ -219,6 +223,15 @@ class KandAInskyApp:
         )
         self.detect_btn.pack(side=tk.LEFT, padx=(8, 0))
 
+        self.edit_btn = tk.Button(
+            commands,
+            text="Make edits",
+            command=self.make_edits,
+            state=tk.DISABLED,
+            **btn_style,
+        )
+        self.edit_btn.pack(side=tk.LEFT, padx=(8, 0))
+
     def _draw_logo(self) -> None:
         c = self.logo_canvas
         c.create_oval(2, 8, 22, 28, fill="#e63946", outline="")
@@ -259,10 +272,12 @@ class KandAInskyApp:
         self.description_panel.pack_propagate(False)
         self.description_panel.grid_rowconfigure(0, weight=1, uniform="panel")
         self.description_panel.grid_rowconfigure(1, weight=1, uniform="panel")
+        self.description_panel.grid_rowconfigure(2, weight=1, uniform="panel")
         self.description_panel.grid_columnconfigure(0, weight=1)
 
         panel_title_font = pick_font(self.root, FONT_CANDIDATES, 11)
         body_font = pick_font(self.root, FONT_CANDIDATES, 11)
+        status_font = pick_font(self.root, FONT_CANDIDATES, 10)
 
         desc_section = tk.Frame(self.description_panel, bg="#1a1a1e")
         desc_section.grid(row=0, column=0, sticky="nsew")
@@ -334,7 +349,6 @@ class KandAInskyApp:
         self.question_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         question_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-        status_font = pick_font(self.root, FONT_CANDIDATES, 10)
         self.detection_status = tk.Label(
             question_section,
             text="",
@@ -346,6 +360,53 @@ class KandAInskyApp:
             justify=tk.LEFT,
         )
         self.detection_status.pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        modification_section = tk.Frame(self.description_panel, bg="#1a1a1e")
+        modification_section.grid(row=2, column=0, sticky="nsew")
+        tk.Label(
+            modification_section,
+            text="Modification",
+            font=(panel_title_font[0], panel_title_font[1], "bold"),
+            fg="#c8c8d0",
+            bg="#1a1a1e",
+            anchor=tk.W,
+        ).pack(fill=tk.X, padx=12, pady=(8, 6))
+
+        modification_text_frame = tk.Frame(modification_section, bg="#1a1a1e")
+        modification_text_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 4))
+        self.modification_text = tk.Text(
+            modification_text_frame,
+            wrap=tk.WORD,
+            font=(body_font[0], body_font[1]),
+            bg="#25252b",
+            fg="#e8e8ec",
+            insertbackground="#e8e8ec",
+            relief=tk.FLAT,
+            padx=10,
+            pady=10,
+            height=4,
+        )
+        modification_scrollbar = tk.Scrollbar(
+            modification_text_frame,
+            command=self.modification_text.yview,
+            bg="#3a3a42",
+            troughcolor="#1a1a1e",
+        )
+        self.modification_text.configure(yscrollcommand=modification_scrollbar.set)
+        self.modification_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        modification_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.edit_status = tk.Label(
+            modification_section,
+            text="",
+            font=(status_font[0], status_font[1]),
+            fg="#8b8b96",
+            bg="#1a1a1e",
+            anchor=tk.W,
+            wraplength=DESCRIPTION_PANEL_WIDTH - 24,
+            justify=tk.LEFT,
+        )
+        self.edit_status.pack(fill=tk.X, padx=12, pady=(0, 8))
 
         self._set_description_panel_text(DESCRIPTION_HINT)
 
@@ -362,6 +423,9 @@ class KandAInskyApp:
 
     def _set_detection_status(self, text: str) -> None:
         self.detection_status.configure(text=text)
+
+    def _set_edit_status(self, text: str) -> None:
+        self.edit_status.configure(text=text)
 
     def _on_root_configure(self, event: tk.Event) -> None:
         if event.widget is not self.root:
@@ -392,6 +456,8 @@ class KandAInskyApp:
             return
 
         self._image_load_id += 1
+        self._editing = False
+        self._set_edit_status("")
         self._stored_description = None
         self._clear_detection()
         self.question_text.delete("1.0", tk.END)
@@ -401,10 +467,11 @@ class KandAInskyApp:
             self._set_description_panel_text(DESCRIPTION_HINT)
         self._set_generate_enabled()
         self._set_detect_enabled()
+        self._set_edit_enabled()
         self._refresh_image_display()
 
     def generate_description(self) -> None:
-        if self._generating:
+        if self._generating or self._editing:
             return
         if self._source_image is None:
             return
@@ -447,6 +514,7 @@ class KandAInskyApp:
         self._clear_detection()
         self._set_generate_enabled()
         self._set_detect_enabled()
+        self._set_edit_enabled()
         self._set_description_panel_text(GENERATING_TEXT)
 
         def worker() -> None:
@@ -455,9 +523,10 @@ class KandAInskyApp:
                     api_key, model, prompt, data_url
                 )
             except Exception as exc:  # noqa: BLE001 — show any API/network error in UI
+                err_msg = str(exc)
                 self.root.after(
                     0,
-                    lambda: self._on_description_failed(str(exc)),
+                    lambda m=err_msg: self._on_description_failed(m),
                 )
                 return
             self.root.after(
@@ -468,7 +537,7 @@ class KandAInskyApp:
         threading.Thread(target=worker, daemon=True).start()
 
     def detect_object(self) -> None:
-        if self._detecting or self._generating:
+        if self._detecting or self._generating or self._editing:
             return
         if self._source_image is None or not self._stored_description:
             return
@@ -513,6 +582,7 @@ class KandAInskyApp:
         self._clear_detection()
         self._set_detection_status(DETECTING_TEXT)
         self._set_detect_enabled()
+        self._set_edit_enabled()
 
         def worker() -> None:
             try:
@@ -520,20 +590,79 @@ class KandAInskyApp:
                     api_key, model, description, question, data_url
                 )
             except Exception as exc:  # noqa: BLE001 — show any API/network error in UI
+                err_msg = str(exc)
                 self.root.after(
                     0,
-                    lambda: self._on_detection_failed(str(exc), load_id),
+                    lambda m=err_msg, lid=load_id: self._on_detection_failed(m, lid),
                 )
                 return
             self.root.after(
                 0,
-                lambda: self._on_detection_ready(result, load_id),
+                lambda res=result, lid=load_id: self._on_detection_ready(res, lid),
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def make_edits(self) -> None:
+        if self._editing or self._generating or self._detecting:
+            return
+        if self._source_image is None:
+            return
+
+        modification = self.modification_text.get("1.0", tk.END).strip()
+        if not modification:
+            messagebox.showerror(
+                "Make edits",
+                "Enter a modification request describing the changes you want.",
+            )
+            return
+
+        api_key = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
+        if not api_key:
+            messagebox.showerror(
+                "Make edits",
+                "Set OPENROUTER_API_KEY in the project .env file.",
+            )
+            return
+
+        model = (os.environ.get("EDIT_MODEL") or "").strip() or DEFAULT_EDIT_MODEL
+
+        try:
+            data_url = image_to_jpeg_data_url(self._source_image, VISION_MAX_SIDE)
+        except OSError as exc:
+            messagebox.showerror(
+                "Make edits",
+                f"Could not prepare the image:\n{exc}",
+            )
+            return
+
+        load_id = self._image_load_id
+
+        self._editing = True
+        self._set_edit_status(EDITING_TEXT)
+        self._set_generate_enabled()
+        self._set_detect_enabled()
+        self._set_edit_enabled()
+
+        def worker() -> None:
+            try:
+                edited = request_image_edit(api_key, model, modification, data_url)
+            except Exception as exc:  # noqa: BLE001 — show any API/network error in UI
+                err_msg = str(exc)
+                self.root.after(
+                    0,
+                    lambda m=err_msg, lid=load_id: self._on_edit_failed(m, lid),
+                )
+                return
+            self.root.after(
+                0,
+                lambda img=edited, lid=load_id: self._on_edit_ready(img, lid),
             )
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _set_generate_enabled(self) -> None:
-        if self._generating or self._source_image is None:
+        if self._generating or self._editing or self._source_image is None:
             self.generate_btn.configure(state=tk.DISABLED)
         else:
             self.generate_btn.configure(state=tk.NORMAL)
@@ -542,6 +671,7 @@ class KandAInskyApp:
         if (
             self._detecting
             or self._generating
+            or self._editing
             or self._source_image is None
             or not self._stored_description
         ):
@@ -549,11 +679,23 @@ class KandAInskyApp:
         else:
             self.detect_btn.configure(state=tk.NORMAL)
 
+    def _set_edit_enabled(self) -> None:
+        if (
+            self._editing
+            or self._generating
+            or self._detecting
+            or self._source_image is None
+        ):
+            self.edit_btn.configure(state=tk.DISABLED)
+        else:
+            self.edit_btn.configure(state=tk.NORMAL)
+
     def _on_description_ready(self, description: str) -> None:
         self._generating = False
         self._stored_description = description
         self._set_generate_enabled()
         self._set_detect_enabled()
+        self._set_edit_enabled()
         self._set_description_panel_text(description)
 
     def _on_description_failed(self, message: str) -> None:
@@ -561,13 +703,41 @@ class KandAInskyApp:
         self._stored_description = None
         self._set_generate_enabled()
         self._set_detect_enabled()
+        self._set_edit_enabled()
         messagebox.showerror("Generate Description", message)
+
+    def _on_edit_ready(self, edited: Image.Image, load_id: int) -> None:
+        if load_id != self._image_load_id:
+            return
+        self._editing = False
+        self._set_edit_status("")
+        self._source_image = edited
+        self._stored_description = None
+        self._clear_detection()
+        self.question_text.delete("1.0", tk.END)
+        if not self._generating:
+            self._set_description_panel_text(DESCRIPTION_HINT)
+        self._set_generate_enabled()
+        self._set_detect_enabled()
+        self._set_edit_enabled()
+        self._refresh_image_display()
+
+    def _on_edit_failed(self, message: str, load_id: int) -> None:
+        if load_id != self._image_load_id:
+            return
+        self._editing = False
+        self._set_edit_status("")
+        self._set_generate_enabled()
+        self._set_detect_enabled()
+        self._set_edit_enabled()
+        messagebox.showerror("Make edits", message)
 
     def _on_detection_ready(self, result: object, load_id: int) -> None:
         if load_id != self._image_load_id:
             return
         self._detecting = False
         self._set_detect_enabled()
+        self._set_edit_enabled()
 
         if not isinstance(result, ObjectDetectionResult):
             return
@@ -598,6 +768,7 @@ class KandAInskyApp:
             return
         self._detecting = False
         self._set_detect_enabled()
+        self._set_edit_enabled()
         self._set_detection_status("")
         messagebox.showerror("Detect Object", message)
 

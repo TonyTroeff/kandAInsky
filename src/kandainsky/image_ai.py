@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import io
 import math
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from openrouter import OpenRouter
 from openrouter.components.decisionsboxanswer import DecisionsBoxAnswer
 from openrouter.components.decisionsnoulanswer import DecisionsNoulAnswer
+from openrouter.utils import BackoffStrategy, RetryConfig
 from PIL import Image
 
 JEV_MIN_SIDE = 256
@@ -17,6 +19,14 @@ JEV_MAX_SIDE = 1568
 JEV_MIN_PIXELS = 78_400
 JEV_MAX_PIXELS = 2_458_624
 NOUL_PRESENT_THRESHOLD = 0.5
+
+# Image generation can take tens of seconds; avoid unbounded httpx waits and hour-long 5XX retries.
+IMAGE_EDIT_TIMEOUT_MS = 180_000
+_IMAGE_EDIT_NO_RETRY = RetryConfig(
+    "none",
+    BackoffStrategy(500, 60_000, 1.5, 3_600_000),
+    True,
+)
 
 
 @dataclass(frozen=True)
@@ -168,3 +178,50 @@ def request_object_detection(
         bottom=box.bottom,
         confidence=target_answer.confidence,
     )
+
+
+def _decode_generated_image(b64_json: str) -> Image.Image:
+    try:
+        raw = base64.standard_b64decode(b64_json)
+        edited = Image.open(io.BytesIO(raw))
+    except (OSError, ValueError, binascii.Error) as exc:
+        raise RuntimeError(f"The model returned invalid image data: {exc}") from exc
+    return edited.convert("RGBA")
+
+
+def request_image_edit(
+    api_key: str, model: str, modification: str, data_url: str
+) -> Image.Image:
+    prompt = modification.strip()
+    input_references = [
+        {
+            "type": "image_url",
+            "image_url": {"url": data_url},
+        }
+    ]
+
+    generate_kwargs: dict[str, object] = {
+        "model": model,
+        "prompt": prompt,
+        "input_references": input_references,
+        "n": 1,
+        "aspect_ratio": "auto",
+        "resolution": "1K",
+        "retries": _IMAGE_EDIT_NO_RETRY,
+        "timeout_ms": IMAGE_EDIT_TIMEOUT_MS,
+    }
+
+    with OpenRouter(
+        api_key=api_key,
+        retry_config=_IMAGE_EDIT_NO_RETRY,
+        timeout_ms=IMAGE_EDIT_TIMEOUT_MS,
+    ) as client:
+        result = client.images.generate(**generate_kwargs)
+
+    if not result.data:
+        raise RuntimeError("The model returned no images.")
+    b64 = result.data[0].b64_json
+    if not b64:
+        raise RuntimeError("The model returned an empty image.")
+    return _decode_generated_image(b64)
+
