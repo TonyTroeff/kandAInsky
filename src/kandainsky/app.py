@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import threading
 import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
@@ -10,6 +12,8 @@ from tkinter import filedialog, messagebox
 from dotenv import load_dotenv
 from PIL import Image, ImageTk
 
+from kandainsky.image_ai import image_to_jpeg_data_url, request_image_description
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 HEADER_HEIGHT = 56
@@ -17,6 +21,9 @@ DEFAULT_WIDTH = 1100
 DEFAULT_HEIGHT = 720
 MIN_WIDTH = 480
 MIN_HEIGHT = 360
+
+DESCRIPTION_PANEL_WIDTH = 320
+VISION_MAX_SIDE = 1280
 
 FONT_CANDIDATES = ("Segoe UI", "Helvetica", "DejaVu Sans")
 WORDMARK_SIZE = 18
@@ -27,6 +34,9 @@ IMAGE_FILETYPES = (
 )
 
 RESIZE_DEBOUNCE_MS = 50
+
+DESCRIPTION_HINT = "Open an image, then click Generate Description."
+GENERATING_TEXT = "Generating…"
 
 
 def project_env_path() -> Path:
@@ -68,10 +78,22 @@ class KandAInskyApp:
         self._source_image: Image.Image | None = None
         self._photo: ImageTk.PhotoImage | None = None
         self._resize_after_id: str | None = None
+        self._generating = False
 
         self._build_header()
         self._build_workspace()
         self.root.bind("<Configure>", self._on_root_configure)
+
+    def _header_button_style(self, menu_font: tuple[str, int]) -> dict[str, object]:
+        return {
+            "font": (menu_font[0], menu_font[1]),
+            "bg": "#3a3a42",
+            "fg": "#f0f0f2",
+            "activebackground": "#4a4a54",
+            "activeforeground": "#f0f0f2",
+            "relief": tk.RAISED,
+            "cursor": "hand2",
+        }
 
     def _build_header(self) -> None:
         self.header = tk.Frame(self.root, height=HEADER_HEIGHT, bg="#25252b")
@@ -104,16 +126,13 @@ class KandAInskyApp:
         right.pack(side=tk.RIGHT, padx=12, pady=8)
 
         menu_font = pick_font(self.root, FONT_CANDIDATES, 11)
+        btn_style = self._header_button_style(menu_font)
+
         self.file_btn = tk.Menubutton(
             right,
             text="File",
-            relief=tk.RAISED,
             direction="below",
-            font=(menu_font[0], menu_font[1]),
-            bg="#3a3a42",
-            fg="#f0f0f2",
-            activebackground="#4a4a54",
-            activeforeground="#f0f0f2",
+            **btn_style,
         )
         self.file_btn.pack(side=tk.RIGHT)
 
@@ -130,6 +149,14 @@ class KandAInskyApp:
         file_menu.add_command(label="Exit", command=self.root.quit)
         self.file_btn["menu"] = file_menu
 
+        self.generate_btn = tk.Button(
+            right,
+            text="Generate Description",
+            command=self.generate_description,
+            **btn_style,
+        )
+        self.generate_btn.pack(side=tk.RIGHT, padx=(0, 8))
+
     def _draw_logo(self) -> None:
         c = self.logo_canvas
         c.create_oval(2, 8, 22, 28, fill="#e63946", outline="")
@@ -141,8 +168,11 @@ class KandAInskyApp:
         self.workspace = tk.Frame(self.root, bg="#121216")
         self.workspace.pack(fill=tk.BOTH, expand=True)
 
+        self.image_pane = tk.Frame(self.workspace, bg="#121216")
+        self.image_pane.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
         self.image_label = tk.Label(
-            self.workspace,
+            self.image_pane,
             bg="#121216",
             anchor=tk.CENTER,
         )
@@ -150,13 +180,65 @@ class KandAInskyApp:
 
         hint_font = pick_font(self.root, FONT_CANDIDATES, 12)
         self.placeholder = tk.Label(
-            self.workspace,
+            self.image_pane,
             text="File → Open image…",
             font=(hint_font[0], hint_font[1]),
             fg="#6b6b76",
             bg="#121216",
         )
         self.placeholder.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+
+        self.description_panel = tk.Frame(
+            self.workspace,
+            width=DESCRIPTION_PANEL_WIDTH,
+            bg="#1a1a1e",
+        )
+        self.description_panel.pack(side=tk.RIGHT, fill=tk.Y)
+        self.description_panel.pack_propagate(False)
+
+        panel_title_font = pick_font(self.root, FONT_CANDIDATES, 11)
+        tk.Label(
+            self.description_panel,
+            text="Description",
+            font=(panel_title_font[0], panel_title_font[1], "bold"),
+            fg="#c8c8d0",
+            bg="#1a1a1e",
+            anchor=tk.W,
+        ).pack(fill=tk.X, padx=12, pady=(12, 6))
+
+        text_frame = tk.Frame(self.description_panel, bg="#1a1a1e")
+        text_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 12))
+
+        body_font = pick_font(self.root, FONT_CANDIDATES, 11)
+        self.description_text = tk.Text(
+            text_frame,
+            wrap=tk.WORD,
+            font=(body_font[0], body_font[1]),
+            bg="#25252b",
+            fg="#e8e8ec",
+            insertbackground="#e8e8ec",
+            relief=tk.FLAT,
+            padx=10,
+            pady=10,
+            state=tk.DISABLED,
+        )
+        scrollbar = tk.Scrollbar(
+            text_frame,
+            command=self.description_text.yview,
+            bg="#3a3a42",
+            troughcolor="#1a1a1e",
+        )
+        self.description_text.configure(yscrollcommand=scrollbar.set)
+        self.description_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self._set_description_panel_text(DESCRIPTION_HINT)
+
+    def _set_description_panel_text(self, text: str) -> None:
+        self.description_text.configure(state=tk.NORMAL)
+        self.description_text.delete("1.0", tk.END)
+        self.description_text.insert(tk.END, text)
+        self.description_text.configure(state=tk.DISABLED)
 
     def _on_root_configure(self, event: tk.Event) -> None:
         if event.widget is not self.root:
@@ -187,12 +269,79 @@ class KandAInskyApp:
             return
 
         self.placeholder.place_forget()
+        if not self._generating:
+            self._set_description_panel_text(DESCRIPTION_HINT)
         self._refresh_image_display()
 
-    def _workspace_size(self) -> tuple[int, int]:
-        self.workspace.update_idletasks()
-        w = self.workspace.winfo_width()
-        h = self.workspace.winfo_height()
+    def generate_description(self) -> None:
+        if self._generating:
+            return
+        if self._source_image is None:
+            messagebox.showerror(
+                "Generate Description",
+                "Open an image first (File → Open image…).",
+            )
+            return
+
+        api_key = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
+        if not api_key:
+            messagebox.showerror(
+                "Generate Description",
+                "Set OPENROUTER_API_KEY in the project .env file.",
+            )
+            return
+
+        prompt = (os.environ.get("DESCRIPTION_PROMPT") or "").strip()
+        if not prompt:
+            messagebox.showerror(
+                "Generate Description",
+                "Set DESCRIPTION_PROMPT in the project .env file.",
+            )
+            return
+
+        try:
+            data_url = image_to_jpeg_data_url(self._source_image, VISION_MAX_SIDE)
+        except OSError as exc:
+            messagebox.showerror(
+                "Generate Description",
+                f"Could not prepare the image:\n{exc}",
+            )
+            return
+
+        self._generating = True
+        self.generate_btn.configure(state=tk.DISABLED)
+        self._set_description_panel_text(GENERATING_TEXT)
+
+        def worker() -> None:
+            try:
+                description = request_image_description(api_key, prompt, data_url)
+            except Exception as exc:  # noqa: BLE001 — show any API/network error in UI
+                self.root.after(
+                    0,
+                    lambda: self._on_description_failed(str(exc)),
+                )
+                return
+            self.root.after(
+                0,
+                lambda: self._on_description_ready(description),
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_description_ready(self, description: str) -> None:
+        self._generating = False
+        self.generate_btn.configure(state=tk.NORMAL)
+        self._set_description_panel_text(description)
+
+    def _on_description_failed(self, message: str) -> None:
+        self._generating = False
+        self.generate_btn.configure(state=tk.NORMAL)
+        messagebox.showerror("Generate Description", message)
+
+    def _image_pane_size(self) -> tuple[int, int]:
+        self.image_pane.update_idletasks()
+        w = self.image_pane.winfo_width()
+        h = self.image_pane.winfo_height()
         return w, h
 
     def _refresh_image_display(self) -> None:
@@ -200,7 +349,7 @@ class KandAInskyApp:
         if self._source_image is None:
             return
 
-        avail_w, avail_h = self._workspace_size()
+        avail_w, avail_h = self._image_pane_size()
         if avail_w < 2 or avail_h < 2:
             return
 

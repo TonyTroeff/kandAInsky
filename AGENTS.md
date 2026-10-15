@@ -17,19 +17,12 @@ The application must run on **Windows**, **macOS**, and **Linux** with the same 
 ### Stack
 
 - **UI:** Python standard library `tkinter`, **Pillow** for images.
-- **AI (later):** [OpenRouter](https://openrouter.ai/) via the official `openrouter` Python package. Store `OPENROUTER_API_KEY` in `.env` and load with `python-dotenv`. Do not call OpenRouter until an AI feature is explicitly implemented.
+- **AI:** [OpenRouter](https://openrouter.ai/) via the official `openrouter` Python package.
 
 ### Dependencies
 
 - Declare **direct** dependencies in `pyproject.toml`.
 - Lock **direct and transitive** dependencies in `uv.lock` (use `uv sync` / `uv lock`).
-- Use a **`.venv`** virtual environment. Do not add or rely on `requirements.txt`.
-
-### Image view
-
-- The opened image uses all workspace below the logo and command bar.
-- Scale with a single factor: `scale = min(avail_w / img_w, avail_h / img_h)`; draw size is `(img_w * scale, img_h * scale)`; center in the workspace.
-- **Never** stretch to non-uniform dimensions, **never** crop to fill, **never** change aspect ratio.
 
 ## Project entry points
 
